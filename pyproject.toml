@@ -1,0 +1,13 @@
+[project]
+name = 'diskrep-cli'
+version = '0.1.0'
+description = 'Disk usage reporter with SQLite report history'
+requires-python = '>=3.10'
+authors = [{ name = 'Gavin Sutton' }]
+dependencies = []
+
+[project.scripts]
+diskrep = 'diskrep:main'
+
+[tool.setuptools]
+py-modules = ['diskrep']
