@@ -1,8 +1,9 @@
-"""Disk usage reporter core."""
+"""Disk usage reporter with a small SQLite history store."""
 
 from __future__ import annotations
 
 import os
+import sqlite3
 import stat
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -29,7 +30,7 @@ class DirectoryUsage:
 
 @dataclass(frozen=True)
 class Report:
-    """One scan result ready for display."""
+    """One scan result ready for display or storage."""
 
     root: Path
     scanned_at: str
@@ -130,3 +131,81 @@ def render_table(report: Report) -> str:
     if report.skipped_errors:
         lines.append(f'Skipped unreadable paths: {report.skipped_errors}')
     return chr(10).join(lines)
+
+
+def connect(db_path: Path | str) -> sqlite3.Connection:
+    """Open a SQLite connection with row access by column name."""
+    connection = sqlite3.connect(str(db_path))
+    connection.row_factory = sqlite3.Row
+    connection.execute('PRAGMA foreign_keys = ON')
+    return connection
+
+
+def init_db(connection: sqlite3.Connection) -> None:
+    """Create tables used for report history."""
+    connection.executescript(
+        '''
+        CREATE TABLE IF NOT EXISTS reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            root TEXT NOT NULL,
+            scanned_at TEXT NOT NULL,
+            min_bytes INTEGER NOT NULL,
+            total_bytes INTEGER NOT NULL,
+            skipped_errors INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS report_entries (
+            report_id INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            path TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            file_count INTEGER NOT NULL,
+            PRIMARY KEY (report_id, path)
+        );
+        '''
+    )
+    connection.commit()
+
+
+def save_report(connection: sqlite3.Connection, report: Report) -> int:
+    """Store one report and return its database id."""
+    cursor = connection.execute(
+        '''
+        INSERT INTO reports(root, scanned_at, min_bytes, total_bytes, skipped_errors)
+        VALUES (?, ?, ?, ?, ?)
+        ''',
+        (
+            str(report.root),
+            report.scanned_at,
+            report.min_bytes,
+            report.total_bytes,
+            report.skipped_errors,
+        ),
+    )
+    report_id = int(cursor.lastrowid)
+    connection.executemany(
+        '''
+        INSERT INTO report_entries(report_id, name, path, size_bytes, file_count)
+        VALUES (?, ?, ?, ?, ?)
+        ''',
+        [
+            (report_id, entry.name, str(entry.path), entry.size_bytes, entry.file_count)
+            for entry in report.entries
+        ],
+    )
+    connection.commit()
+    return report_id
+
+
+def recent_reports(connection: sqlite3.Connection, limit: int = 5) -> list[dict[str, object]]:
+    """Return the newest stored reports for a quick history view."""
+    rows = connection.execute(
+        '''
+        SELECT id, root, scanned_at, total_bytes
+        FROM reports
+        ORDER BY id DESC
+        LIMIT ?
+        ''',
+        (limit,),
+    ).fetchall()
+    return [dict(row) for row in rows]
