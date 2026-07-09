@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import sqlite3
 import stat
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Sequence
 
 
 @dataclass(frozen=True)
@@ -209,3 +213,63 @@ def recent_reports(connection: sqlite3.Connection, limit: int = 5) -> list[dict[
         (limit,),
     ).fetchall()
     return [dict(row) for row in rows]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the command line parser."""
+    parser = argparse.ArgumentParser(
+        prog='diskrep',
+        description='Summarize disk usage by top-level directory.',
+    )
+    parser.add_argument('root', nargs='?', default='.', help='directory to scan')
+    parser.add_argument('--top', type=int, default=15, help='show at most N directories')
+    parser.add_argument(
+        '--min-mb',
+        type=int,
+        default=100,
+        help='ignore directories below this size in MB',
+    )
+    parser.add_argument(
+        '--db',
+        default='diskrep.sqlite3',
+        help='SQLite file for report history',
+    )
+    parser.add_argument('--json', action='store_true', help='print JSON instead of a table')
+    parser.add_argument('--no-save', action='store_true', help='do not write to SQLite')
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the CLI and return a process exit code."""
+    args = build_parser().parse_args(argv)
+    if args.top < 0 or args.min_mb < 0:
+        print('top and min-mb must be zero or greater', file=sys.stderr)
+        return 2
+
+    root = Path(args.root)
+    if not root.is_dir():
+        print(f'not a directory: {root}', file=sys.stderr)
+        return 2
+
+    min_bytes = args.min_mb * 1024 * 1024
+    report = collect_usage(root, min_bytes=min_bytes, top=args.top)
+    if args.json:
+        print(json.dumps(report.as_dict(), indent=2))
+    else:
+        print(render_table(report))
+
+    if not args.no_save:
+        connection = connect(args.db)
+        try:
+            init_db(connection)
+            save_report(connection, report)
+        except sqlite3.Error as exc:
+            print(f'could not save report: {exc}', file=sys.stderr)
+            return 1
+        finally:
+            connection.close()
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
